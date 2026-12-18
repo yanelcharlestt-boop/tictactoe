@@ -74,16 +74,24 @@ export default async (req) => {
   for (const m of ops) {
     if (m.t !== 'kv.set' && m.t !== 'kv.del') continue;
     const col = String(m.col), id = String(m.id);
-    const ok = allowed(col) && safe(id) && (admin || (col !== 'site' && col !== 'tourneys')) && JSON.stringify(m.data ?? null).length <= 60000;
-    if (ok) await change('col/' + col, (c) => {
+    let ok = allowed(col) && safe(id) && (admin || (col !== 'site' && col !== 'tourneys' && col !== 'resets')) && JSON.stringify(m.data ?? null).length <= 60000;
+    if (col === 'lb' && id !== who.id) ok = false;                       // you can only write your own leaderboard line
+    if ((col === 'chat' || col === 'reports') && !admin && m.t === 'kv.del') ok = false;
+    if (ok && col === 'resets') {                                        // owner resets a password
+      const key = id.toLowerCase(), u = await get('user/' + key), pw = String(m.data?.pw || '');
+      if (!u || pw.length < 4) ok = false;
+      else { u.salt = crypto.randomBytes(16).toString('hex'); u.hash = hash(pw, u.salt); await db.setJSON('user/' + key, u); }
+    } else if (ok) await change('col/' + col, (c) => {
       if (m.t === 'kv.del') delete c[id];
-      else c[id] = m.merge ? { ...c[id], ...m.data } : m.data;
+      else if ((col === 'chat' || col === 'reports') && c[id]) ok = false;   // messages and reports cannot be edited
+      else { c[id] = m.merge ? { ...c[id], ...m.data } : m.data; if (col === 'chat') { const k = Object.keys(c); if (k.length > 300) k.sort().slice(0, k.length - 300).forEach((x) => delete c[x]); } }
+      if (!ok) return false;
     });
     acks.push({ t: 'ack', rid: m.rid, ok, ...(ok ? {} : { code: 'not_permitted', error: 'Not allowed.' }) });
   }
 
   for (const c of (Array.isArray(b.subs) ? b.subs : []).slice(0, 12)) {
-    if (allowed(c)) cols[c] = Object.entries((await get('col/' + c)) || {}).map(([id, data]) => ({ id, data }));
+    if (allowed(c) && c !== 'resets' && (c !== 'reports' || admin)) cols[c] = Object.entries((await get('col/' + c)) || {}).map(([id, data]) => ({ id, data }));
   }
   return json({ admin, acks, rooms, cols });
 };
